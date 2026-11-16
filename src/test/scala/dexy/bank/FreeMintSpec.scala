@@ -1558,6 +1558,151 @@ class FreeMintSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyC
     }
   }
 
+  property("Free mint should fail for negative dexy minted with donated Ergs (R5 inflation)") {
+    // unlike the "negative dexy minted" test above (where the bank loses Ergs and the tx fails
+    // on ergsAdded > 0), here Ergs are donated to both the bank and the buyback box, so all delta
+    // checks pass and only the missing dexyMinted > 0 check prevents R5 from being inflated
+    val oracleRateXy = 10000L * 1000L
+    val bankFeeNum = 3 // implies 0.5 % fee
+    val buybackFeeNum = 2 // implies 0.5 % fee
+    val feeDenom = 1000
+
+    val bankRate = oracleRateXy * (bankFeeNum + feeDenom) / feeDenom / 1000L
+    val buybackRate = oracleRateXy * buybackFeeNum / feeDenom / 1000L
+
+    val lpBalance = 100000000L
+    val lpReservesX = 100000000000000L
+    val lpReservesY = 10000000000L
+    // initial ratio of X/Y = 10000
+
+    assert(lpReservesX / lpReservesY == 10000)
+    assert(bankRate == 10030L)
+    assert(buybackRate == 20L)
+    val dexyMinted = -35000L // dexy is added to the bank, not taken from it
+
+    // positive Ergs donations to the bank and the buyback box
+    val bankErgsAdded = 1000000L
+    val buybackErgsAdded = 1000000L
+
+    val bankReservesXIn = 100000000000000L
+    val bankReservesYIn = 90200000100L
+    val bankReservesYOut = bankReservesYIn - dexyMinted
+    val bankReservesXOut = bankReservesXIn + bankErgsAdded
+
+    ergoClient.execute { implicit ctx: BlockchainContext =>
+      val resetHeightIn = ctx.getHeight // counter is reset if the resetHeightIn is < HEIGHT. Hence it won't be reset here
+      val resetHeightOut = resetHeightIn
+
+      val remainingDexyIn = 10000000L
+      val remainingDexyOut = remainingDexyIn - dexyMinted // inflated counter the unpatched contract would accept
+
+      val fundingBox =
+        ctx
+          .newTxBuilder()
+          .outBoxBuilder
+          .value(fakeNanoErgs)
+          .tokens(new ErgoToken(dexyUSD, -dexyMinted)) // add funding for extra dexy
+          .contract(ctx.compileContract(ConstantsBuilder.empty(), fakeScript))
+          .build()
+          .convertToInputWith(fakeTxId1, fakeIndex)
+
+      val buybackBox =
+        ctx
+          .newTxBuilder()
+          .outBoxBuilder
+          .value(fakeNanoErgs)
+          .tokens(new ErgoToken(buybackNFT, 1))
+          .contract(ctx.compileContract(ConstantsBuilder.empty(), buybackScript))
+          .build()
+          .convertToInputWith(fakeTxId1, fakeIndex)
+
+      val oracleBox =
+        ctx
+          .newTxBuilder()
+          .outBoxBuilder
+          .value(minStorageRent)
+          .tokens(new ErgoToken(oraclePoolNFT, 1))
+          .registers(KioskLong(oracleRateXy).getErgoValue)
+          .contract(ctx.compileContract(ConstantsBuilder.empty(), fakeScript))
+          .build()
+          .convertToInputWith(fakeTxId2, fakeIndex)
+
+      val lpBox =
+        ctx
+          .newTxBuilder()
+          .outBoxBuilder
+          .value(lpReservesX)
+          .tokens(
+            new ErgoToken(lpNFT, 1),
+            new ErgoToken(lpToken, lpBalance),
+            new ErgoToken(dexyUSD, lpReservesY))
+          .contract(ctx.compileContract(ConstantsBuilder.empty(), lpScript))
+          .build()
+          .convertToInputWith(fakeTxId3, fakeIndex)
+
+      val freeMintBox =
+        ctx
+          .newTxBuilder()
+          .outBoxBuilder
+          .value(minStorageRent)
+          .tokens(new ErgoToken(freeMintNFT, 1))
+          .registers(KioskInt(resetHeightIn).getErgoValue, KioskLong(remainingDexyIn).getErgoValue)
+          .contract(ctx.compileContract(ConstantsBuilder.empty(), freeMintScript))
+          .build()
+          .convertToInputWith(fakeTxId4, fakeIndex)
+
+      val bankBox =
+        ctx
+          .newTxBuilder()
+          .outBoxBuilder
+          .value(bankReservesXIn)
+          .tokens(new ErgoToken(bankNFT, 1),
+            new ErgoToken(dexyUSD, bankReservesYIn))
+          .contract(ctx.compileContract(ConstantsBuilder.empty(), bankScript))
+          .build()
+          .convertToInputWith(fakeTxId4, fakeIndex)
+
+      val validFreeMintOutBox = KioskBox(
+        freeMintAddress,
+        minStorageRent,
+        registers = Array(KioskInt(resetHeightOut), KioskLong(remainingDexyOut)),
+        tokens = Array((freeMintNFT, 1))
+      )
+
+      val validBankOutBox = KioskBox(
+        bankAddress,
+        bankReservesXOut,
+        registers = Array(KioskCollByte(buybackBox.getId.getBytes)),
+        tokens = Array(
+          (bankNFT, 1),
+          (dexyUSD, bankReservesYOut)
+        )
+      )
+
+      val validBuybackOutBox = KioskBox(
+        buybackAddress,
+        fakeNanoErgs + buybackErgsAdded,
+        registers = Array(KioskCollByte(buybackBox.getId.getBytes)),
+        tokens = Array(
+          (buybackNFT, 1)
+        )
+      )
+
+      the[Exception] thrownBy {
+        TxUtil.createTx(
+          Array(freeMintBox, bankBox, buybackBox.withContextVars(new ContextVar(0, KioskInt(1).getErgoValue)), fundingBox),
+          Array(oracleBox, lpBox),
+          Array(validFreeMintOutBox, validBankOutBox, validBuybackOutBox),
+          fee = 1000000L,
+          changeAddress,
+          Array[String](),
+          Array[DhtData](),
+          false
+        )
+      } should have message "Script reduced to false"
+    }
+  }
+
   property("Free mint should work with precision and rounding edge cases") {
     val oracleRateXy = 9001L * 1000L // Using a rate that will cause division remainders
 

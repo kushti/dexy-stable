@@ -9,6 +9,7 @@
   // REGISTERS
   //   R4: (Int) height at which counter will reset
   //   R5: (Long) remaining Dexy tokens available to be purchased before counter is reset
+  //        (can only decrease between counter resets)
   //
   // TRANSACTIONS
   // [1] Free Mint
@@ -82,7 +83,7 @@
   val dexyMinted = bankBoxIn.tokens(1)._2 - bankBoxOut.tokens(1)._2
   val ergsAdded = bankBoxOut.value - bankBoxIn.value
   val bankRate = oracleRate * (bankFeeNum + feeDenom) / feeDenom
-  val validBankDelta = ergsAdded >= dexyMinted * bankRate && ergsAdded > 0 // dexyMinted must be (+)ve, since both ergsAdded and bankRate are (+)ve
+  val validBankDelta = ergsAdded >= dexyMinted * bankRate && ergsAdded > 0 // dexyMinted > 0 is enforced in validAmount, so R5 can only decrease between resets
 
   val buybackErgsAdded = buybackOut.value - buybackBoxIn.value
   val buybackRate = oracleRate * buybackFeeNum / feeDenom
@@ -93,7 +94,7 @@
 
   val availableToMint = if (isCounterReset) maxAllowedIfReset else selfInR5
 
-  val validAmount = dexyMinted <= availableToMint
+  val validAmount = dexyMinted > 0 && dexyMinted <= availableToMint
 
   val validSuccessorR4 = if (!isCounterReset) {
     successorR4 == selfInR4
