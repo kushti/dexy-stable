@@ -410,8 +410,8 @@ class UpdateSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyChe
       val validBallot1Output = Voters.ballot1Box.copy(registers = Array(Voters.ballot1Box.registers(0)))
       val validBallot2Output = Voters.ballot2Box.copy(registers = Array(Voters.ballot2Box.registers(0)))
 
-      // the extract-flavor update.es rejects the bank box at INPUTS(1) (bankNFT != extractionNFT),
-      // and bank.es rejects the update box script hash (extract flavor != bankUpdateScriptHash)
+      // the extract-flavor update.es rejects the bank box at INPUTS(1) because it carries
+      // bankNFT rather than the extractionNFT required by that update script
       the[Exception] thrownBy {
         TxUtil.createTx(
           Array(updateBox, bankBox, ballot0, ballot1, ballot2, fundingBox),

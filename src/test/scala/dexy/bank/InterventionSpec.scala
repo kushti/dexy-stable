@@ -3278,9 +3278,8 @@ class InterventionSpec extends PropSpec with Matchers with ScalaCheckDrivenPrope
 
   property("Bank box cannot be drained as an extra input of an intervention update transaction") {
     // PR #12 review PoC: a valid intervention update transaction, with the bank box attached as an
-    // extra input and its contents paid to an arbitrary address. bank.es must reject it: INPUTS(0)
-    // runs the intervention-flavor update script (hash != bankUpdateScriptHash) and INPUTS(1) is the
-    // intervention box, not the bank.
+    // extra input and its contents paid to an arbitrary address. bank.es rejects it because
+    // INPUTS(1) is the intervention box, so its INPUTS(1).id == SELF.id binding fails.
     val fee = 1500000
 
     ergoClient.execute { implicit ctx: BlockchainContext =>

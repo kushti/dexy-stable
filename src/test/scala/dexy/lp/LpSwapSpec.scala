@@ -1047,13 +1047,14 @@ class LpSwapSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyChe
   // stays at the fixed action slot INPUTS(1); remaining slots are filled with dummy boxes.
   // lpVar / swapLpVar / swapOutVar are the context extension var values attached to the LP and
   // swap inputs; they may differ from the real positions to exercise failure paths. The genuine
-  // swap successor box is always placed at OUTPUTS(1) (so the swap NFT is conserved even when
-  // swapOutVar points elsewhere).
+  // swap successor box is placed at actualSwapOutIndex (OUTPUTS(1) by default, so the swap NFT is
+  // conserved even when swapOutVar points elsewhere).
   private def shiftedSwapTx(lpIndex: Int,
                             lpVar: Int,
                             swapLpVar: Int,
                             swapOutVar: Int,
-                            lpOutAddress: String = lpAddress)(implicit ctx: BlockchainContext) = {
+                            lpOutAddress: String = lpAddress,
+                            actualSwapOutIndex: Int = 1)(implicit ctx: BlockchainContext) = {
     val lpBalance = 100000000L
     val reservesXIn = 1000000000000L
     val reservesYIn = 100000000L
@@ -1134,8 +1135,8 @@ class LpSwapSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyChe
       tokens = Array()
     )
 
-    val outputs = Array.tabulate(Math.max(Math.max(lpIndex, swapOutVar), 1) + 1) { i =>
-      if (i == lpIndex) validLpOutBox else if (i == 1) validSwapOutBox else if (i == 0) userOutputBox else dummyOutBox
+    val outputs = Array.tabulate(Math.max(Math.max(Math.max(lpIndex, swapOutVar), actualSwapOutIndex), 1) + 1) { i =>
+      if (i == lpIndex) validLpOutBox else if (i == actualSwapOutIndex) validSwapOutBox else if (i == 0) userOutputBox else dummyOutBox
     }
 
     TxUtil.createTx(
@@ -1155,6 +1156,15 @@ class LpSwapSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyChe
     ergoClient.execute { implicit ctx: BlockchainContext =>
       noException shouldBe thrownBy {
         shiftedSwapTx(lpIndex = 3, lpVar = 3, swapLpVar = 3, swapOutVar = 1)
+      }
+    }
+  }
+
+  property("Swap should work with the swap successor at a var-selected position") {
+    // LP box at INPUTS(3)/OUTPUTS(3), genuine swap successor at the pointed OUTPUTS(2)
+    ergoClient.execute { implicit ctx: BlockchainContext =>
+      noException shouldBe thrownBy {
+        shiftedSwapTx(lpIndex = 3, lpVar = 3, swapLpVar = 3, swapOutVar = 2, actualSwapOutIndex = 2)
       }
     }
   }
