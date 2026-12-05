@@ -42,7 +42,7 @@
     // deltaReservesY * reservesXIn * feeDenom >= - deltaReservesX * (feeDenom - feeNum) * reservesYIn
     // deltaReservesY * reservesXIn * feeDenom >= deltaReservesX * (feeNum - feeDenom) * reservesYIn
 
-    val feeNum = $feeNumLp // 0.3 % if feeNum is 3 and feeDenom is 1000
+    val feeNum = $feeNumLp // 0.3 % if feeNum is 997 and feeDenom is 1000
     val feeDenom = $feeDenomLp
 
     val lpNFT = fromBase64("$lpNFT") // to identify LP box
@@ -84,9 +84,9 @@
     val validSwap =
       deltaSupplyLp == 0 && (
         if (deltaReservesX > 0)
-            reservesYIn.toBigInt * deltaReservesX * feeNum >= -deltaReservesY * (reservesXIn.toBigInt * feeDenom + deltaReservesX * feeNum)
+            reservesYIn.toBigInt * deltaReservesX * feeNum >= -deltaReservesY * (reservesXIn.toBigInt * feeDenom + deltaReservesX.toBigInt * feeNum)
         else
-            reservesXIn.toBigInt * deltaReservesY * feeNum >= -deltaReservesX * (reservesYIn.toBigInt * feeDenom + deltaReservesY * feeNum)
+            reservesXIn.toBigInt * deltaReservesY * feeNum >= -deltaReservesX * (reservesYIn.toBigInt * feeDenom + deltaReservesY.toBigInt * feeNum)
       )
 
     val selfPreserved = successor.propositionBytes == SELF.propositionBytes  &&
