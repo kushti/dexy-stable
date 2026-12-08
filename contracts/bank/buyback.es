@@ -18,6 +18,9 @@
   // 0 LP            |  LP            |
   // 1 BuyBack       |  BuyBack       |
   //
+  // GORT gained by BuyBack must equal GORT removed from the LP:
+  // LP.tokens(2) decrease == BuyBack.tokens(1) increase
+  //
   // Top-up:
   //
   //   Input         |  Output        |   Data-Input
@@ -62,7 +65,10 @@
     val maxErgDelta = price * gortObtained / 100 * 105 // max slippage 5%
     val ergDelta = SELF.value - selfOut.value
     val poolOutput = OUTPUTS(0)
-    val swapCorrect = gortObtained > 0 && ergDelta <= maxErgDelta && poolOutput.value - poolInput.value == ergDelta
+    val swapCorrect = gortObtained > 0 &&
+                      ergDelta <= maxErgDelta &&
+                      poolOutput.value - poolInput.value == ergDelta &&
+                      poolInput.tokens(2)._2 - poolOutput.tokens(2)._2 == gortObtained
 
     sigmaProp(lpCorrect && outputsCorrect && selfOutCorrect && swapCorrect)
   } else if(action == 1) {

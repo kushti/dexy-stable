@@ -222,4 +222,46 @@ class BuybackSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
     }
   }
 
+  property("swap should fail when buyback GORT gain exceeds LP GORT outflow") {
+    ergoClient.execute { implicit ctx: BlockchainContext =>
+      val gortLpErg = 1000 * 1000000000L
+      val gortLpGort = 1000000L
+      val buybackErg = 500 * 1000000000L
+
+      val gortLpBox = createGortLpBox(gortLpErg, gortLpGort)
+      val buyBackBox = createBuyback(gortAmt = 500, ergAmount = buybackErg)
+
+      val attackerBox =
+        ctx
+          .newTxBuilder()
+          .outBoxBuilder
+          .value(dummyNanoErgs)
+          .tokens(new ErgoToken(gort, 499))
+          .contract(ctx.compileContract(ConstantsBuilder.empty(), dummyScript))
+          .build()
+          .convertToInputWith(dummyTxId, dummyIndex)
+
+      val price = gortLpErg / gortLpGort
+      val ergDelta = price * 500 / 100 * 105
+
+      val outputs = Array[KioskBox](
+        KioskBox(ordinaryLpAddress, gortLpErg + ergDelta, Array(KioskInt(995)), Array((gortLpNFT, 1), (gortLpToken, 1000000000L), (gort, gortLpGort - 1))),
+        KioskBox(buybackAddress, buybackErg - ergDelta, Array(KioskCollByte(buyBackBox.getId.getBytes)), Array((buybackNFT, 1), (gort, 1000)))
+      )
+
+      the[Exception] thrownBy {
+        TxUtil.createTx(
+          Array(gortLpBox, buyBackBox.withContextVars(new ContextVar(0, KioskInt(0).getErgoValue)), attackerBox),
+          Array[InputBox](),
+          outputs,
+          fee = 1000000L,
+          changeAddress,
+          Array[String](),
+          Array[DhtData](),
+          false
+        )
+      } should have message "Script reduced to false"
+    }
+  }
+
 }
