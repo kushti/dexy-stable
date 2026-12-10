@@ -57,10 +57,10 @@ object Functions {
   }
 
   def ergIntervention(bank: Bank, liquidityPool: LiquidityPool, oracle: Oracle): (Bank, LiquidityPool) = {
-    val amtERG = Math.max(Math.min(
+    val amtERG = Math.max(0.0, Math.min(
       Math.sqrt(liquidityPool.erg * liquidityPool.usd / oracle.p) - liquidityPool.erg,
-      bank.E
-    ), bank.E / 100)
+      bank.E / 100
+    ))
     val newBank = Bank(bank.E - amtERG, bank.O)
     val newU = liquidityPool.erg * liquidityPool.usd / (liquidityPool.erg + amtERG)
     val newPool = LiquidityPool(liquidityPool.erg + amtERG, newU)
