@@ -90,7 +90,6 @@ object UseSpec extends ContractUtils {
   val feeDenomLp = 1000
 
   val nftDictionary: Map[String, String] = Map(
-    "gortDevEmissionNFT" -> gortDevEmissionNFT,
     "oracleTokenId" -> oracleTokenId,
     "gortId" -> gort,
     "gortLpNFT" -> gortLpNFT,
@@ -111,7 +110,10 @@ object UseSpec extends ContractUtils {
     "lpSwapNFT" -> lpSwapNFT,
     "lpMintNFT" -> lpMintNFT,
     "lpRedeemNFT" -> lpRedeemNFT
-  ).map{case (k, hex) => k -> Base64.encode(hex.decodeHex)} ++ Map(
+  ).map { case (k, hex) =>
+    require(hex.matches("[0-9a-fA-F]{64}"), s"Invalid $k in USE manifest")
+    k -> Base64.encode(hex.decodeHex)
+  } ++ Map(
     "initialDexyTokens" -> (initialDexyTokens.toString + "L"),
     "feeNumLp" -> (feeNumLp.toString + "L"),
     "feeDenomLp" -> (feeDenomLp.toString + "L"),
@@ -123,11 +125,6 @@ object UseSpec extends ContractUtils {
   override val defaultSubstitutionMap = nftDictionary
 
   // GORT-related scripts
-
-  // GORT dev emission script
-  val gortDevEmissionScript = readContract("gort-dev/emission.es")
-  val gortDevEmissionErgoTree = scriptUtil.compile(Map(), gortDevEmissionScript)
-  val gortDevEmissionAddress = getStringFromAddress(getAddressFromErgoTree(gortDevEmissionErgoTree))
 
   // arbitrage mint box
   val arbitrageMintScript = readContract("bank/arbmint.es")
@@ -203,9 +200,6 @@ object UseSpec extends ContractUtils {
 
   def main(args: Array[String]): Unit = {
 
-    println(s"Gort dev emission: $gortDevEmissionAddress")
-    println(gortDevEmissionScript)
-    println()
 
     println(s"Bank: $bankAddress")
     println(bankScript)
@@ -269,44 +263,6 @@ object UseSpec extends ContractUtils {
          |    "assetId": "$nftId"
          |  }
          |}
-         |""".stripMargin
-    }
-
-    def gortDevEmissionDeploymentRequest(): String = {
-      val initLastPaymentHeight = if (networkPrefix == MainnetNetworkPrefix) {
-        1200000  // mainnet value
-      } else {
-        1000000  // testnet value
-      }
-      val initLastPaymentHeightEncoded = Base16.encode(ValueSerializer.serialize(IntConstant(initLastPaymentHeight)))
-
-      // todo: revisit before mainnnet deployment
-      val eae = new ErgoAddressEncoder(ErgoAddressEncoder.MainnetNetworkPrefix)
-      val devp2pk = "9hUzb5RvSgDqJdtyCN9Ke496Yy63mpcUJKbRq4swzQ5EQKgygKT"
-      val lock = ProveDlog(eae.fromString(devp2pk).get.asInstanceOf[P2PKAddress].pubkey.value)
-      val lockEncoded = Base16.encode(ValueSerializer.serialize(lock))
-
-      s"""
-         |  [
-         |    {
-         |      "address": "$gortDevEmissionAddress",
-         |      "value": 1000000000,
-         |      "assets": [
-         |        {
-         |          "tokenId": "$gortDevEmissionNFT",
-         |          "amount": 1
-         |        },
-         |        {
-         |          "tokenId": "$gort",
-         |          "amount": 1
-         |        }
-         |      ],
-         |      "registers": {
-         |        "R4": "$initLastPaymentHeightEncoded",
-         |        "R5": "$lockEncoded"
-         |      }
-         |    }
-         |  ]
          |""".stripMargin
     }
 
@@ -538,10 +494,10 @@ object UseSpec extends ContractUtils {
       val ergsToPut = 395158 / 2
       val nanoErgsToPut = ergsToPut * 1000000000L
       val useToPut = Math.round(ergsToPut * 0.538 * 1000.0)
-      println("useToPut: " + useToPut)
+      Console.err.println("useToPut: " + useToPut)
       val lpToTake = Math.sqrt(nanoErgsToPut.toDouble * useToPut.toDouble).toLong
 
-      println("lpToTake: " + lpToTake)
+      Console.err.println("lpToTake: " + lpToTake)
 
       s"""
          |  [
@@ -665,11 +621,5 @@ object UseSpec extends ContractUtils {
     println("LP contract deployment request: ")
     println(lpDeploymentRequest())
 
-    println("===================== GORT dev emission related requests ====================")
-
-    println("GORT dev emission scan request: ")
-    println(scanRequest("GORT dev emission ", gortDevEmissionNFT))
-    println("GORT dev emission deployment request: ")
-    println(gortDevEmissionDeploymentRequest())
   }
 }
