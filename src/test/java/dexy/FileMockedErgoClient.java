@@ -16,7 +16,10 @@ import java.util.function.Function;
  * MockedRunner using given files to provide BlockchainContext information.
  */
 
-public class FileMockedErgoClient implements org.ergoplatform.appkit.MockedErgoClient {
+public class FileMockedErgoClient implements org.ergoplatform.appkit.MockedErgoClient, AutoCloseable {
+    private final MockWebServer node = new MockWebServer();
+    private final MockWebServer explorer = new MockWebServer();
+    private BlockchainDataSource source;
 
     private final List<String> _nodeResponses;
     private final List<String> _explorerResponses;
@@ -40,23 +43,24 @@ public class FileMockedErgoClient implements org.ergoplatform.appkit.MockedErgoC
         for (String r : rs) {
             server.enqueue(new MockResponse()
                     .addHeader("Content-Type", "application/json; charset=utf-8")
+                    .addHeader("Connection", "close")
                     .setBody(r));
         }
     }
 
     @Override
-    public BlockchainDataSource getDataSource() {
-        MockWebServer node = new MockWebServer();
+    public synchronized BlockchainDataSource getDataSource() {
+        if (source != null) return source;
         enqueueResponses(node, _nodeResponses);
 
-        MockWebServer explorer = new MockWebServer();
         enqueueResponses(explorer, _explorerResponses);
 
         try {
             node.start();
             explorer.start();
         } catch (IOException e) {
-            throw new ErgoClientException("Cannot start server " + node.toString(), e);
+            try { close(); } catch (IOException cleanup) { e.addSuppressed(cleanup); }
+            throw new ErgoClientException("Cannot start mock servers", e);
         }
 
         HttpUrl baseUrl = node.url("/");
@@ -64,25 +68,26 @@ public class FileMockedErgoClient implements org.ergoplatform.appkit.MockedErgoC
         HttpUrl explorerBaseUrl = explorer.url("/");
         ExplorerApiClient explorerClient = new ExplorerApiClient(explorerBaseUrl.toString());
 
-        return new NodeAndExplorerDataSourceImpl(client, explorerClient);
+        source = new NodeAndExplorerDataSourceImpl(client, explorerClient);
+        return source;
     }
 
     @Override
     public <T> T execute(Function<BlockchainContext, T> action) {
-        BlockchainDataSource ds = getDataSource();
+        try (FileMockedErgoClient scope = new FileMockedErgoClient(_nodeResponses, _explorerResponses)) {
+            return action.apply(new BlockchainContextBuilderImpl(scope.getDataSource(), NetworkType.MAINNET).build());
+        } catch (IOException e) {
+            throw new ErgoClientException("Cannot close mock servers", e);
+        }
+    }
 
-        BlockchainContext ctx =
-                new BlockchainContextBuilderImpl(ds, NetworkType.MAINNET).build();
-
-        T res = action.apply(ctx);
-/*
+    @Override
+    public void close() throws IOException {
         try {
             explorer.shutdown();
+        } finally {
             node.shutdown();
-        } catch (IOException e) {
-            throw new ErgoClientException("Cannot shutdown server " + node.toString(), e);
-        }*/
-        return res;
+        }
     }
 }
 
