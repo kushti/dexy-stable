@@ -8,6 +8,7 @@
     //
     // REGISTERS
     //   R3 (creation-info)
+    //   R4: (Int) height when last extraction was done. Non-nullable, so set to 0 initially
     //
     // TRANSACTIONS
     //
@@ -64,7 +65,7 @@
 
     val T_extract = 720 // blocks for which the rate is below 95%
     val T_release = 2 // blocks for which the rate is above 101%
-    val T_delay = 360 // delay between any burn/release operation  ("T_burn" in the paper)
+    val T_delay = 360 // delay between extraction operations ("T_burn" in the paper)
 
     val buffer = 5 // allowable error in setting height due to congestion
 
@@ -88,9 +89,9 @@
 
       val successor = OUTPUTS(selfOutIndex)
 
-      val lastBurnOrRelease = SELF.creationInfo._1
+      val lastExtract = SELF.R4[Int].get
 
-      val validDelay = lastBurnOrRelease < HEIGHT - T_delay
+      val validExtractDelay = lastExtract < HEIGHT - T_delay
 
       val validSuccessor = successor.tokens(0)._1 == SELF.tokens(0)._1          &&  // NFT preserved
                            successor.tokens(1)._1 == SELF.tokens(1)._1          &&  // Dexy token id preserved
@@ -130,27 +131,35 @@
       val oracleRateXY = oracleBox.R4[Long].get / 1000L
       val lpRateXYOut = reservesXOut / reservesYOut
 
-      val validExtractAmount = oracleRateXY * 97 < lpRateXYOut * 100 &&  // oracleRate must be > 0.97 * lpRate at output
-                                 oracleRateXY * 98 > lpRateXYOut * 100   // oracleRate must be < 0.98 * oracleRate at output
+      val validExtractAmount = reservesXIn.toBigInt * 100 < oracleRateXY.toBigInt * reservesYIn * 95 && // LP rate before extraction must be < 95% of oracle rate
+                                 oracleRateXY * 97 < lpRateXYOut * 100 &&  // LP rate at output must be > 97% of oracle rate
+                                 oracleRateXY * 98 > lpRateXYOut * 100   // LP rate at output must be < 98% of oracle rate
+
+      val validExtractHeight = successor.R4[Int].get >= HEIGHT - buffer && successor.R4[Int].get <= HEIGHT
 
       // release must leave the LP rate in [99%, 101%) of the oracle rate: the upper bound makes a
       // release happen only above the peg; the lower bound prevents a release from crashing the LP
       // rate (a release to e.g. 85% would block redemptions, which need >= 98%)
-      val validReleaseAmount = oracleRateXY * 101 > lpRateXYOut * 100  &&  // oracleRate must be > 1.01 * lpRate at output to release
+      val validReleaseAmount = oracleRateXY * 101 > lpRateXYOut * 100  &&  // LP rate at output must be < 101% of oracle rate to release
                                  lpRateXYOut * 100 >= oracleRateXY * 99    // lpRate at output must be >= 0.99 * oracleRate
 
       val validExtract  = deltaDexy > 0                           &&
                           validTracking95Box                      &&
                           (HEIGHT - tracker95Height) > T_extract  && // at least T_extract blocks have passed after crossing below 95%
                           validBankBox                            &&
+                          validExtractDelay                       &&
+                          validExtractHeight                      &&
                           validExtractAmount
 
+      val validReleaseHeight = successor.R4[Int].get == lastExtract
+      
       val validRelease  = deltaDexy < 0                          &&
                           validTracking101Box                    &&
                           HEIGHT - tracker101Height > T_release  &&
+                          validReleaseHeight                     &&
                           validReleaseAmount
 
-      validSuccessor && validDelay && validLpBox && validOracleBox && (validRelease || validExtract)
+      validSuccessor && validLpBox && validOracleBox && (validRelease || validExtract)
     }
 
     sigmaProp(validAction)

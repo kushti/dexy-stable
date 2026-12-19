@@ -594,7 +594,10 @@ object DexyGoldSpec extends ContractUtils {
          |          "tokenId": "$dexyTokenId",
          |          "amount": 1
          |        }
-         |      ]
+         |      ],
+         |      "registers": {
+         |        "R4": "$intZero"
+         |      }
          |    }
          |  ]
          |""".stripMargin

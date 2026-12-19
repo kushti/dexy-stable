@@ -25,7 +25,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
     val oracleRateXy = 10000L * 1000L // contract-side rate = 10000, same scale as the LP rate
     val lpBalanceIn = 100000000L
 
-    val T_delay = 360 // delay between any burn/release operation  ("T_burn" in the paper)
+    val T_delay = 360 // extraction delay used to set R4 in this fixture
     val T_release = 2 // blocks for which the rate is above 101%
 
     val lpReservesXIn = 100000000000000L
@@ -108,6 +108,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -123,7 +124,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(extractBoxCreationHeightIn)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -145,7 +146,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
   property("Reverse Extract should fail if tracking depth is less") {
     val oracleRateXy = 10000L
     val lpBalanceIn = 100000000L
-    val T_delay = 20 // delay between any burn/release operation  ("T_burn" in the paper)
+    val T_delay = 20 // extraction delay used to set R4 in this fixture
     val T_release = 2 // blocks for which the rate is above 101%
 
     val lpReservesXIn = 100000000000000L
@@ -228,6 +229,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -243,7 +245,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(extractBoxCreationHeightIn)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -262,39 +264,36 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
     }
   }
 
-  property("Reverse Extract should fail if not enough delay in last extract") {
-    val oracleRateXy = 10000L
+  property("Reverse Extract should work before the extraction delay has passed") {
+    val oracleRateXy = 10000L * 1000L
     val lpBalanceIn = 100000000L
-    val T_delay = 20 // delay between any burn/release operation  ("T_burn" in the paper)
+    val T_delay = 20 // extraction delay still running; release must not depend on it
     val T_release = 2 // blocks for which the rate is above 101%
 
     val lpReservesXIn = 100000000000000L
     val lpReservesYIn = 10000000000L
-    // initial ratio of X/Y = 10000
     assert(lpReservesXIn / lpReservesYIn == 10000)
 
-    val deltaDexy = -350000000L // -ve that means we are reversing extract.
-    // There is a certain value of deltaDexy above/below which it should fail. To test this
+    val deltaDexy = -50251256L // -ve that means we are reversing extract.
 
     val lpReservesXOut = lpReservesXIn
     val lpReservesYOut = lpReservesYIn - deltaDexy
 
-    // final ratio of X/Y = 10204
     val lpRateXYOut = lpReservesXOut / lpReservesYOut
     val lpBalanceOut = lpBalanceIn
 
     val extractBoxDexyIn = 90200000100L
     val extractBoxDexyOut = extractBoxDexyIn + deltaDexy
 
-    assert(oracleRateXy * 100 > lpRateXYOut * 101 && oracleRateXy * 100 < lpRateXYOut * 104)
-    assert(lpRateXYOut == 9661)
-    assert(extractBoxDexyOut == 89850000100L)
-    assert(lpReservesYOut == 10350000000L)
+    assert(lpRateXYOut * 100 >= oracleRateXy / 1000L * 99 && oracleRateXy / 1000L * 101 > lpRateXYOut * 100)
+    assert(lpRateXYOut == 9950)
+    assert(extractBoxDexyOut == 90149748844L)
+    assert(lpReservesYOut == 10050251256L)
 
     ergoClient.execute { implicit ctx: BlockchainContext =>
       val trackingHeight = ctx.getHeight - T_release - 1 // any bigger value should fail
 
-      val extractBoxCreationHeightIn = ctx.getHeight - T_delay // <-- this value has changed
+      val extractBoxCreationHeightIn = ctx.getHeight - T_delay
 
       val fundingBox =
         ctx
@@ -348,6 +347,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -363,11 +363,11 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(extractBoxCreationHeightIn)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
-      the[Exception] thrownBy {
+      noException shouldBe thrownBy {
         TxUtil.createTx(
           Array(lpBox, extractBox, fundingBox),
           Array(oracleBox, tracking101Box),
@@ -378,14 +378,14 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
           Array[DhtData](),
           false
         )
-      } should have message "Script reduced to false"
+      }
     }
   }
 
   property("Reverse Extract should fail if invalid height set in extract output box") {
     val oracleRateXy = 10000L
     val lpBalanceIn = 100000000L
-    val T_delay = 20 // delay between any burn/release operation  ("T_burn" in the paper)
+    val T_delay = 20 // extraction delay used to set R4 in this fixture
     val T_release = 2 // blocks for which the rate is above 101%
 
     val lpReservesXIn = 100000000000000L
@@ -470,6 +470,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -485,7 +486,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(extractBoxCreationHeightIn)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut)),
         creationHeight = Some(extractBoxCreationHeightOut)
       )
@@ -508,7 +509,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
   property("Reverse Extract should fail if LP NFT changed") {
     val oracleRateXy = 10000L
     val lpBalanceIn = 100000000L
-    val T_delay = 20 // delay between any burn/release operation  ("T_burn" in the paper)
+    val T_delay = 20 // extraction delay used to set R4 in this fixture
     val T_release = 2 // blocks for which the rate is above 101%
 
     val lpReservesXIn = 100000000000000L
@@ -592,6 +593,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -611,7 +613,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(extractBoxCreationHeightIn)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -633,7 +635,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
   property("Reverse Extract should fail if LP token amount changed") {
     val oracleRateXy = 10000L
     val lpBalanceIn = 100000000L
-    val T_delay = 20 // delay between any burn/release operation  ("T_burn" in the paper)
+    val T_delay = 20 // extraction delay used to set R4 in this fixture
     val T_release = 2 // blocks for which the rate is above 101%
 
     val lpReservesXIn = 100000000000000L
@@ -716,6 +718,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -731,7 +734,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(extractBoxCreationHeightIn)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -753,7 +756,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
   property("Reverse Extract should fail if more dexy taken than allowed") {
     val oracleRateXy = 10000L
     val lpBalanceIn = 100000000L
-    val T_delay = 20 // delay between any burn/release operation  ("T_burn" in the paper)
+    val T_delay = 20 // extraction delay used to set R4 in this fixture
     val T_release = 2 // blocks for which the rate is above 101%
 
     val lpReservesXIn = 100000000000000L
@@ -831,6 +834,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -846,7 +850,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(extractBoxCreationHeightIn)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -868,7 +872,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
   property("Reverse Extract should fail if LP token id changed") {
     val oracleRateXy = 10000L
     val lpBalanceIn = 100000000L
-    val T_delay = 20 // delay between any burn/release operation  ("T_burn" in the paper)
+    val T_delay = 20 // extraction delay used to set R4 in this fixture
     val T_release = 2 // blocks for which the rate is above 101%
 
     val lpReservesXIn = 100000000000000L
@@ -952,6 +956,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -971,7 +976,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(extractBoxCreationHeightIn)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -993,7 +998,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
   property("Reverse Extract should fail if Dexy token id changed in LP box") {
     val oracleRateXy = 10000L
     val lpBalanceIn = 100000000L
-    val T_delay = 20 // delay between any burn/release operation  ("T_burn" in the paper)
+    val T_delay = 20 // extraction delay used to set R4 in this fixture
     val T_release = 2 // blocks for which the rate is above 101%
 
     val lpReservesXIn = 100000000000000L
@@ -1077,6 +1082,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -1096,7 +1102,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(extractBoxCreationHeightIn)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -1118,7 +1124,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
   property("Reverse Extract should fail if Dexy token id changed in Extract box") {
     val oracleRateXy = 10000L
     val lpBalanceIn = 100000000L
-    val T_delay = 20 // delay between any burn/release operation  ("T_burn" in the paper)
+    val T_delay = 20 // extraction delay used to set R4 in this fixture
     val T_release = 2 // blocks for which the rate is above 101%
 
     val lpReservesXIn = 100000000000000L
@@ -1202,6 +1208,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -1217,7 +1224,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(extractBoxCreationHeightIn)),
         tokens = Array(
           (extractionNFT, 1),
           (dummyTokenId, extractBoxDexyOut) // <-- this value has changed
@@ -1242,7 +1249,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
   property("Reverse Extract should fail if extra Dexy tokens in LP box") {
     val oracleRateXy = 10000L
     val lpBalanceIn = 100000000L
-    val T_delay = 20 // delay between any burn/release operation  ("T_burn" in the paper)
+    val T_delay = 20 // extraction delay used to set R4 in this fixture
     val T_release = 2 // blocks for which the rate is above 101%
 
     val lpReservesXIn = 100000000000000L
@@ -1325,6 +1332,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -1340,7 +1348,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(extractBoxCreationHeightIn)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -1362,7 +1370,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
   property("Reverse Extract should fail if less Dexy tokens in LP box") {
     val oracleRateXy = 10000L
     val lpBalanceIn = 100000000L
-    val T_delay = 20 // delay between any burn/release operation  ("T_burn" in the paper)
+    val T_delay = 20 // extraction delay used to set R4 in this fixture
     val T_release = 2 // blocks for which the rate is above 101%
 
     val lpReservesXIn = 100000000000000L
@@ -1443,6 +1451,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -1458,7 +1467,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(extractBoxCreationHeightIn)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -1480,7 +1489,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
   property("Reverse Extract should fail if extra Dexy tokens in Extract box") {
     val oracleRateXy = 10000L
     val lpBalanceIn = 100000000L
-    val T_delay = 20 // delay between any burn/release operation  ("T_burn" in the paper)
+    val T_delay = 20 // extraction delay used to set R4 in this fixture
     val T_release = 2 // blocks for which the rate is above 101%
 
     val lpReservesXIn = 100000000000000L
@@ -1563,6 +1572,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -1578,7 +1588,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(extractBoxCreationHeightIn)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -1600,7 +1610,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
   property("Reverse Extract should fail if less Dexy tokens in Extract box") {
     val oracleRateXy = 10000L
     val lpBalanceIn = 100000000L
-    val T_delay = 20 // delay between any burn/release operation  ("T_burn" in the paper)
+    val T_delay = 20 // extraction delay used to set R4 in this fixture
     val T_release = 2 // blocks for which the rate is above 101%
 
     val lpReservesXIn = 100000000000000L
@@ -1682,6 +1692,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -1697,7 +1708,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(extractBoxCreationHeightIn)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -1719,7 +1730,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
   property("Reverse Extract should fail if Extract NFT changed") {
     val oracleRateXy = 10000L
     val lpBalanceIn = 100000000L
-    val T_delay = 20 // delay between any burn/release operation  ("T_burn" in the paper)
+    val T_delay = 20 // extraction delay used to set R4 in this fixture
     val T_release = 2 // blocks for which the rate is above 101%
 
     val lpReservesXIn = 100000000000000L
@@ -1803,6 +1814,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -1818,7 +1830,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(extractBoxCreationHeightIn)),
         tokens = Array(
           (dummyTokenId, 1), // <-- this value is different
           (dexyUSD, extractBoxDexyOut)
@@ -1843,7 +1855,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
   property("Reverse Extract should fail if LP script changed") {
     val oracleRateXy = 10000L
     val lpBalanceIn = 100000000L
-    val T_delay = 20 // delay between any burn/release operation  ("T_burn" in the paper)
+    val T_delay = 20 // extraction delay used to set R4 in this fixture
     val T_release = 2 // blocks for which the rate is above 101%
 
     val lpReservesXIn = 100000000000000L
@@ -1926,6 +1938,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -1941,7 +1954,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(extractBoxCreationHeightIn)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -1963,7 +1976,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
   property("Reverse Extract should fail if Extract script changed") {
     val oracleRateXy = 10000L
     val lpBalanceIn = 100000000L
-    val T_delay = 20 // delay between any burn/release operation  ("T_burn" in the paper)
+    val T_delay = 20 // extraction delay used to set R4 in this fixture
     val T_release = 2 // blocks for which the rate is above 101%
 
     val lpReservesXIn = 100000000000000L
@@ -2046,6 +2059,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -2061,7 +2075,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
       val validExtractOutBox = KioskBox(
         changeAddress, // <-- this value is different
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(extractBoxCreationHeightIn)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -2083,7 +2097,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
   property("Reverse Extract should fail if wrong LP NFT in and right LP NFT out") {
     val oracleRateXy = 10000L
     val lpBalanceIn = 100000000L
-    val T_delay = 20 // delay between any burn/release operation  ("T_burn" in the paper)
+    val T_delay = 20 // extraction delay used to set R4 in this fixture
     val T_release = 2 // blocks for which the rate is above 101%
 
     val lpReservesXIn = 100000000000000L
@@ -2171,6 +2185,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -2186,7 +2201,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(extractBoxCreationHeightIn)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -2208,7 +2223,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
   property("Reverse Extract should fail if wrong LP NFT in and same (wrong) LP NFT out") {
     val oracleRateXy = 10000L
     val lpBalanceIn = 100000000L
-    val T_delay = 20 // delay between any burn/release operation  ("T_burn" in the paper)
+    val T_delay = 20 // extraction delay used to set R4 in this fixture
     val T_release = 2 // blocks for which the rate is above 101%
 
     val lpReservesXIn = 100000000000000L
@@ -2295,6 +2310,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -2314,7 +2330,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(extractBoxCreationHeightIn)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -2336,7 +2352,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
   property("Reverse Extract should fail if wrong Extract NFT in and right Extract NFT out") {
     val oracleRateXy = 10000L
     val lpBalanceIn = 100000000L
-    val T_delay = 20 // delay between any burn/release operation  ("T_burn" in the paper)
+    val T_delay = 20 // extraction delay used to set R4 in this fixture
     val T_release = 2 // blocks for which the rate is above 101%
 
     val lpReservesXIn = 100000000000000L
@@ -2423,6 +2439,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
             new ErgoToken(dummyTokenId, 1), // <-- this value is different
             new ErgoToken(dexyUSD, extractBoxDexyIn)
           )
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -2438,7 +2455,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(extractBoxCreationHeightIn)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -2460,7 +2477,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
   property("Reverse Extract should fail if wrong Extract NFT in and same (wrong) Extract NFT out") {
     val oracleRateXy = 10000L
     val lpBalanceIn = 100000000L
-    val T_delay = 20 // delay between any burn/release operation  ("T_burn" in the paper)
+    val T_delay = 20 // extraction delay used to set R4 in this fixture
     val T_release = 2 // blocks for which the rate is above 101%
 
     val lpReservesXIn = 100000000000000L
@@ -2546,6 +2563,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
             new ErgoToken(dummyTokenId, 1), // <-- this value is different
             new ErgoToken(dexyUSD, extractBoxDexyIn)
           )
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -2561,7 +2579,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(extractBoxCreationHeightIn)),
         tokens = Array(
           (dummyTokenId, 1), // <-- this value is different
           (dexyUSD, extractBoxDexyOut)
@@ -2586,7 +2604,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
   property("Reverse Extract should fail if wrong Oracle NFT") {
     val oracleRateXy = 10000L
     val lpBalanceIn = 100000000L
-    val T_delay = 20 // delay between any burn/release operation  ("T_burn" in the paper)
+    val T_delay = 20 // extraction delay used to set R4 in this fixture
     val T_release = 2 // blocks for which the rate is above 101%
 
     val lpReservesXIn = 100000000000000L
@@ -2671,6 +2689,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -2686,7 +2705,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(extractBoxCreationHeightIn)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -2708,7 +2727,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
   property("Reverse Extract should fail if wrong Bank NFT") {
     val oracleRateXy = 10000L
     val lpBalanceIn = 100000000L
-    val T_delay = 20 // delay between any burn/release operation  ("T_burn" in the paper)
+    val T_delay = 20 // extraction delay used to set R4 in this fixture
     val T_extract = 10 // blocks for which the rate is below 95%
 
     val lpReservesXIn = 100000000000000L
@@ -2809,6 +2828,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -2824,7 +2844,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(extractBoxCreationHeightIn)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -2846,7 +2866,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
   property("Reverse Extract should fail if wrong Tracking NFT") {
     val oracleRateXy = 10000L
     val lpBalanceIn = 100000000L
-    val T_delay = 20 // delay between any burn/release operation  ("T_burn" in the paper)
+    val T_delay = 20 // extraction delay used to set R4 in this fixture
     val T_extract = 10 // blocks for which the rate is below 95%
 
     val lpReservesXIn = 100000000000000L
@@ -2946,6 +2966,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -2961,7 +2982,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(extractBoxCreationHeightIn)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -2985,7 +3006,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
   // scale-consistent oracle (contract-side rate 10000), LP at 100% of the oracle, tracker101
   // triggered, extract box outside the delay window. The extract box holds enough Dexy for any
   // release amount used here.
-  private def releaseTx(releasedDexy: Long)(implicit ctx: BlockchainContext) = {
+  private def releaseTx(releasedDexy: Long, outputLastExtractHeight: Option[Int] = None)(implicit ctx: BlockchainContext) = {
     val oracleRateXy = 10000L * 1000L // contract-side rate = 10000
     val lpBalanceIn = 100000000L
     val lpReservesXIn = 100000000000000L
@@ -3052,6 +3073,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
         .outBoxBuilder
         .value(minStorageRent)
         .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+        .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
         .creationHeight(extractBoxCreationHeightIn)
         .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
         .build()
@@ -3067,7 +3089,7 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
     val validExtractOutBox = KioskBox(
       extractAddress,
       minStorageRent,
-      registers = Array(),
+      registers = Array(KioskInt(outputLastExtractHeight.getOrElse(extractBoxCreationHeightIn))),
       tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
     )
 
@@ -3081,6 +3103,14 @@ class ReverseExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPro
       Array[DhtData](),
       false
     )
+  }
+
+  property("Reverse Extract should fail if it changes the last extraction height") {
+    ergoClient.execute { implicit ctx: BlockchainContext =>
+      the[Exception] thrownBy {
+        releaseTx(50251256L, Some(ctx.getHeight))
+      } should have message "Script reduced to false"
+    }
   }
 
   property("Reverse Extract should fail if the release crashes the LP rate below 99% of the oracle") {
