@@ -484,6 +484,164 @@ class ArbMintSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
     }
   }
 
+  property("Arbitrage mint should fail if negative amount minted with donated Ergs (R5 inflation)") {
+    // unlike the "negative amount minted" test above (where the bank loses Ergs and the tx fails
+    // on ergsAdded > 0), here Ergs are donated to both the bank and the buyback box, so all delta
+    // checks pass and only the missing dexyMinted > 0 check prevents R5 from being inflated
+    val oracleRateXy = 9000L * 1000L
+
+    // implies 0.5 % fee in total
+    val bankFeeNum = 3
+    val buybackFeeNum = 2
+    val feeDenom = 1000
+
+    val bankRate = oracleRateXy * (bankFeeNum + feeDenom) / feeDenom / 1000L
+    val buybackRate = oracleRateXy * buybackFeeNum / feeDenom / 1000L
+
+    val oracleRateXyWithFee = bankRate + buybackRate
+
+    val thresholdPercent = 101
+    val lpBalance = 100000000L
+    val lpReservesX = 100000000000000L
+    val lpReservesY = 10000000000L
+
+    val lpRateXy = lpReservesX / lpReservesY
+    assert(lpRateXy == 10000)
+    assert(lpRateXy * 100 > thresholdPercent * oracleRateXyWithFee)
+
+    val dexyMinted = -35000L // dexy is added to the bank, not taken from it
+
+    // positive Ergs donations to the bank and the buyback box
+    val bankErgsAdded = 1000000L
+    val buybackErgsAdded = 1000000L
+
+    val bankReservesXIn = 100000000000000L
+    val bankReservesYIn = 90200000100L
+    val bankReservesYOut = bankReservesYIn - dexyMinted
+    val bankReservesXOut = bankReservesXIn + bankErgsAdded
+
+    val t_arb = 30
+
+    val remainingDexyIn = 10000000L
+    val remainingDexyOut = remainingDexyIn - dexyMinted // inflated counter the unpatched contract would accept
+
+    ergoClient.execute { implicit ctx: BlockchainContext =>
+      val trackingHeight = ctx.getHeight - t_arb - 1
+      val resetHeightIn = ctx.getHeight // counter is reset if the resetHeightIn is < HEIGHT. Hence it won't be reset here
+      val resetHeightOut = resetHeightIn
+
+      val fundingBox =
+        ctx
+          .newTxBuilder()
+          .outBoxBuilder
+          .value(fakeNanoErgs)
+          .tokens(new ErgoToken(dexyUSD, -dexyMinted)) // add funding for extra dexy
+          .contract(ctx.compileContract(ConstantsBuilder.empty(), fakeScript))
+          .build()
+          .convertToInputWith(fakeTxId1, fakeIndex)
+
+      val oracleBox =
+        ctx
+          .newTxBuilder()
+          .outBoxBuilder
+          .value(minStorageRent)
+          .tokens(new ErgoToken(oraclePoolNFT, 1))
+          .registers(KioskLong(oracleRateXy).getErgoValue)
+          .contract(ctx.compileContract(ConstantsBuilder.empty(), fakeScript))
+          .build()
+          .convertToInputWith(fakeTxId2, fakeIndex)
+
+      val lpBox =
+        ctx
+          .newTxBuilder()
+          .outBoxBuilder
+          .value(lpReservesX)
+          .tokens(new ErgoToken(lpNFT, 1), new ErgoToken(lpToken, lpBalance), new ErgoToken(dexyUSD, lpReservesY))
+          .contract(ctx.compileContract(ConstantsBuilder.empty(), lpScript))
+          .build()
+          .convertToInputWith(fakeTxId3, fakeIndex)
+
+      val tracking101Box =
+        ctx
+          .newTxBuilder()
+          .outBoxBuilder
+          .value(lpReservesX)
+          .tokens(new ErgoToken(tracking101NFT, 1))
+          .registers(KioskInt(100).getErgoValue, KioskInt(101).getErgoValue, KioskBoolean(false).getErgoValue, KioskInt(trackingHeight).getErgoValue)
+          .contract(ctx.compileContract(ConstantsBuilder.empty(), lpScript))
+          .build()
+          .convertToInputWith(fakeTxId3, fakeIndex)
+
+      val arbMintBox =
+        ctx
+          .newTxBuilder()
+          .outBoxBuilder
+          .value(minStorageRent)
+          .tokens(new ErgoToken(arbitrageMintNFT, 1))
+          .registers(KioskInt(resetHeightIn).getErgoValue, KioskLong(remainingDexyIn).getErgoValue)
+          .contract(ctx.compileContract(ConstantsBuilder.empty(), arbitrageMintScript))
+          .build()
+          .convertToInputWith(fakeTxId4, fakeIndex)
+
+      val bankBox =
+        ctx
+          .newTxBuilder()
+          .outBoxBuilder
+          .value(bankReservesXIn)
+          .tokens(new ErgoToken(bankNFT, 1), new ErgoToken(dexyUSD, bankReservesYIn))
+          .contract(ctx.compileContract(ConstantsBuilder.empty(), bankScript))
+          .build()
+          .convertToInputWith(fakeTxId4, fakeIndex)
+
+      val buybackBox =
+        ctx
+          .newTxBuilder()
+          .outBoxBuilder
+          .value(fakeNanoErgs)
+          .tokens(new ErgoToken(buybackNFT, 1))
+          .contract(ctx.compileContract(ConstantsBuilder.empty(), buybackScript))
+          .build()
+          .convertToInputWith(fakeTxId1, fakeIndex)
+          .withContextVars(new ContextVar(0, KioskInt(1).getErgoValue))
+
+      val validArbMintOutBox = KioskBox(
+        arbitrageMintAddress,
+        minStorageRent,
+        registers = Array(KioskInt(resetHeightOut), KioskLong(remainingDexyOut)),
+        tokens = Array((arbitrageMintNFT, 1))
+      )
+
+      val validBankOutBox = KioskBox(
+        bankAddress,
+        bankReservesXOut,
+        registers = Array(KioskCollByte(buybackBox.getId.getBytes)),
+        tokens = Array((bankNFT, 1), (dexyUSD, bankReservesYOut))
+      )
+
+      val validBuybackOutBox = KioskBox(
+        buybackAddress,
+        fakeNanoErgs + buybackErgsAdded,
+        registers = Array(KioskCollByte(buybackBox.getId.getBytes)),
+        tokens = Array(
+          (buybackNFT, 1)
+        )
+      )
+
+      the[Exception] thrownBy {
+        TxUtil.createTx(
+          Array(arbMintBox, bankBox, buybackBox, fundingBox),
+          Array(oracleBox, lpBox, tracking101Box),
+          Array(validArbMintOutBox, validBankOutBox, validBuybackOutBox),
+          fee = 1000000L,
+          changeAddress,
+          Array[String](),
+          Array[DhtData](),
+          false
+        )
+      } should have message "Script reduced to false"
+    }
+  }
+
   property("Arbitrage mint should fail if counter not reset and more Dexy taken than allowed") {
     val oracleRateXy = 9000L
 

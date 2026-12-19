@@ -34,8 +34,129 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
   //  cannot work when last extraction height is more than allowed
   //  cannot change LP token amount
 
-  val T_delay = 360 // delay between any burn/release operation  ("T_burn" in the paper)
+  val T_delay = 360 // delay between extraction operations
   val T_extract = 720 // blocks for which the rate is below 95%
+
+  private def extractTx(lpReservesYIn: Long, deltaDexy: Long, outputLastExtractHeight: Int)(implicit ctx: BlockchainContext) = {
+    val oracleRateXy = 10000L * 1000L
+    val lpBalance = 100000000L
+    val lpReservesX = 100000000000000L
+    val lpReservesYOut = lpReservesYIn - deltaDexy
+    val extractBoxDexyIn = 100L
+    val lastExtractHeight = ctx.getHeight - T_delay - 1
+    val trackingHeight = ctx.getHeight - T_extract - 1
+
+    val fundingBox =
+      ctx
+        .newTxBuilder()
+        .outBoxBuilder
+        .value(fakeNanoErgs)
+        .contract(ctx.compileContract(ConstantsBuilder.empty(), fakeScript))
+        .build()
+        .convertToInputWith(fakeTxId1, fakeIndex)
+
+    val oracleBox =
+      ctx
+        .newTxBuilder()
+        .outBoxBuilder
+        .value(minStorageRent)
+        .tokens(new ErgoToken(oraclePoolNFT, 1))
+        .registers(KioskLong(oracleRateXy).getErgoValue)
+        .contract(ctx.compileContract(ConstantsBuilder.empty(), fakeScript))
+        .build()
+        .convertToInputWith(fakeTxId2, fakeIndex)
+
+    val bankBox =
+      ctx
+        .newTxBuilder()
+        .outBoxBuilder
+        .value(minBankNanoErgs - 1)
+        .tokens(new ErgoToken(bankNFT, 1), new ErgoToken(dexyUSD, 100))
+        .contract(ctx.compileContract(ConstantsBuilder.empty(), fakeScript))
+        .build()
+        .convertToInputWith(fakeTxId5, fakeIndex)
+
+    val tracking95Box =
+      ctx
+        .newTxBuilder()
+        .outBoxBuilder
+        .value(minStorageRent)
+        .tokens(new ErgoToken(tracking95NFT, 1))
+        .registers(
+          KioskInt(19).getErgoValue,
+          KioskInt(20).getErgoValue,
+          KioskBoolean(true).getErgoValue,
+          KioskInt(trackingHeight).getErgoValue
+        )
+        .contract(ctx.compileContract(ConstantsBuilder.empty(), UseSpec.trackingScript))
+        .build()
+        .convertToInputWith(fakeTxId6, fakeIndex)
+
+    val lpBox =
+      ctx
+        .newTxBuilder()
+        .outBoxBuilder
+        .value(lpReservesX)
+        .tokens(new ErgoToken(lpNFT, 1), new ErgoToken(lpToken, lpBalance), new ErgoToken(dexyUSD, lpReservesYIn))
+        .contract(ctx.compileContract(ConstantsBuilder.empty(), lpScript))
+        .build()
+        .convertToInputWith(fakeTxId3, fakeIndex)
+
+    val extractBox =
+      ctx
+        .newTxBuilder()
+        .outBoxBuilder
+        .value(minStorageRent)
+        .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+        .registers(KioskInt(lastExtractHeight).getErgoValue)
+        .creationHeight(lastExtractHeight)
+        .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
+        .build()
+        .convertToInputWith(fakeTxId4, fakeIndex)
+
+    val lpOut = KioskBox(
+      lpAddress,
+      lpReservesX,
+      registers = Array(),
+      tokens = Array((lpNFT, 1L), (lpToken, lpBalance), (dexyUSD, lpReservesYOut))
+    )
+
+    val extractOut = KioskBox(
+      extractAddress,
+      minStorageRent,
+      registers = Array(KioskInt(outputLastExtractHeight)),
+      tokens = Array((extractionNFT, 1L), (dexyUSD, extractBoxDexyIn + deltaDexy))
+    )
+
+    TxUtil.createTx(
+      Array(lpBox, extractBox, fundingBox),
+      Array(oracleBox, tracking95Box, bankBox),
+      Array(lpOut, extractOut),
+      fee = 1000000L,
+      changeAddress,
+      Array[String](),
+      Array[DhtData](),
+      false
+    )
+  }
+
+  property("Extract to future should fail when a one-unit extraction is staged from inside the output band") {
+    ergoClient.execute { implicit ctx: BlockchainContext =>
+      val lpReservesYIn = 10250000000L
+      assert(100000000000000L / lpReservesYIn == 9756)
+      the[Exception] thrownBy {
+        extractTx(lpReservesYIn, deltaDexy = 1L, outputLastExtractHeight = ctx.getHeight)
+      } should have message "Script reduced to false"
+    }
+  }
+
+  property("Extract to future should fail when the last extraction height is not refreshed") {
+    ergoClient.execute { implicit ctx: BlockchainContext =>
+      the[Exception] thrownBy {
+        extractTx(10550000000L, deltaDexy = 250000000L, outputLastExtractHeight = ctx.getHeight - T_delay - 1)
+      } should have message "Script reduced to false"
+    }
+  }
 
   property("Extract to future (extract Dexy from Lp and store in extract box) should work") {
     val oracleRateXy = 10000L * 1000L
@@ -135,6 +256,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -150,7 +272,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(ctx.getHeight)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -259,6 +381,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -274,7 +397,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(ctx.getHeight)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -386,6 +509,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -401,7 +525,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(ctx.getHeight)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -512,6 +636,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -527,7 +652,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(ctx.getHeight)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -640,6 +765,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -655,7 +781,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(ctx.getHeight)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut)),
         creationHeight = Some(extractBoxCreationHeightOut) // <-- this value has changed
       )
@@ -768,6 +894,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -787,7 +914,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(ctx.getHeight)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -898,6 +1025,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -917,7 +1045,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(ctx.getHeight)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -1027,6 +1155,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -1046,7 +1175,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(ctx.getHeight)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -1158,6 +1287,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -1177,7 +1307,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(ctx.getHeight)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -1288,6 +1418,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -1307,7 +1438,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(ctx.getHeight)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -1419,6 +1550,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -1438,7 +1570,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(ctx.getHeight)),
         tokens = Array(
           (extractionNFT, 1),
           (dummyTokenId, extractBoxDexyOut) // <-- this value is different
@@ -1553,6 +1685,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -1572,7 +1705,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(ctx.getHeight)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -1684,6 +1817,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -1703,7 +1837,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(ctx.getHeight)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -1814,6 +1948,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -1833,7 +1968,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(ctx.getHeight)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -1948,6 +2083,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -1967,7 +2103,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(ctx.getHeight)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -2078,6 +2214,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -2093,7 +2230,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(ctx.getHeight)),
         tokens = Array(
           (dummyTokenId, 1), // <-- this value is different
           (dexyUSD, extractBoxDexyOut)
@@ -2207,6 +2344,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -2222,7 +2360,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(ctx.getHeight)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -2333,6 +2471,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -2348,7 +2487,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
       val validExtractOutBox = KioskBox(
         changeAddress, // <-- this value is different
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(ctx.getHeight)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -2463,6 +2602,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -2478,7 +2618,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(ctx.getHeight)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -2593,6 +2733,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -2612,7 +2753,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(ctx.getHeight)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -2727,6 +2868,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
             new ErgoToken(dummyTokenId, 1), // <-- this value is different
             new ErgoToken(dexyUSD, extractBoxDexyIn)
           )
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -2742,7 +2884,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(ctx.getHeight)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -2856,6 +2998,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
             new ErgoToken(dummyTokenId, 1), // <-- this value is different
             new ErgoToken(dexyUSD, extractBoxDexyIn)
           )
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -2871,7 +3014,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(ctx.getHeight)),
         tokens = Array(
           (dummyTokenId, 1), // <-- this value is different
           (dexyUSD, extractBoxDexyOut)
@@ -2987,6 +3130,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -3002,7 +3146,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(ctx.getHeight)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -3115,6 +3259,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -3130,7 +3275,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(ctx.getHeight)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 
@@ -3242,6 +3387,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
           .outBoxBuilder
           .value(minStorageRent)
           .tokens(new ErgoToken(extractionNFT, 1), new ErgoToken(dexyUSD, extractBoxDexyIn))
+          .registers(KioskInt(extractBoxCreationHeightIn).getErgoValue)
           .creationHeight(extractBoxCreationHeightIn)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), extractScript))
           .build()
@@ -3257,7 +3403,7 @@ class ExtractSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyCh
       val validExtractOutBox = KioskBox(
         extractAddress,
         minStorageRent,
-        registers = Array(),
+        registers = Array(KioskInt(ctx.getHeight)),
         tokens = Array((extractionNFT, 1), (dexyUSD, extractBoxDexyOut))
       )
 

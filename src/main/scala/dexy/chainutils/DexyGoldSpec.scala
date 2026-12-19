@@ -107,14 +107,24 @@ object TestnetTokenIds extends NetworkTokenIds {
   val tracking101NFT = "f14b42ab7a8ff1ba2e2b7056e27cd9c7e018c355499c385850db7f34da881431"
 }
 
-object DexyGoldSpec extends ContractUtils {
+sealed abstract class GoldNetwork(val prefix: Byte, val ids: NetworkTokenIds)
+object GoldNetwork {
+  case object Mainnet extends GoldNetwork(MainnetNetworkPrefix, MainnetDexyGoldTokenIds)
+  case object Testnet extends GoldNetwork(TestnetNetworkPrefix, TestnetTokenIds)
+}
 
-  // todo: for tests, use
-  // import TestnetTokenIds._
-  // val networkPrefix = MainnetNetworkPrefix
-  import TestnetTokenIds._
-  val networkPrefix = MainnetNetworkPrefix
+object DexyGoldSpec extends GoldContracts(GoldNetwork.Mainnet) {
+  def main(args: Array[String]): Unit = args.toList match {
+    case List("mainnet") => printRequests()
+    case List("testnet") =>
+      throw new IllegalArgumentException("Gold testnet contains placeholder NFTs. Supply an approved manifest before deployment.")
+    case _ => throw new IllegalArgumentException("Select the Gold network: mainnet or testnet")
+  }
+}
 
+class GoldContracts(val network: GoldNetwork) extends ContractUtils {
+  import network.ids._
+  val networkPrefix = network.prefix
   val scriptUtil = new ScriptUtil(networkPrefix)
 
   // High level idea:
@@ -156,7 +166,10 @@ object DexyGoldSpec extends ContractUtils {
     "lpSwapNFT" -> lpSwapNFT,
     "lpMintNFT" -> lpMintNFT,
     "lpRedeemNFT" -> lpRedeemNFT
-  ).map{case (k, hex) => k -> Base64.encode(hex.decodeHex)} ++ Map(
+  ).map { case (k, hex) =>
+    require(hex.matches("[0-9a-fA-F]{64}"), s"Invalid $k in Gold manifest")
+    k -> Base64.encode(hex.decodeHex)
+  } ++ Map(
     "initialDexyTokens" -> (initialDexyTokens.toString + "L"),
     "feeNumLp" -> (feeNumLp.toString + "L"),
     "feeDenomLp" -> (feeDenomLp.toString + "L"),
@@ -247,16 +260,8 @@ object DexyGoldSpec extends ContractUtils {
   val extractErgoTree = scriptUtil.compile(Map(), extractScript)
   val extractAddress = getStringFromAddress(getAddressFromErgoTree(extractErgoTree))
 
-  // proxy contracts (used in tests only)
-  val lpSwapBuyV1Script = readContract("lp/proxy/SwapBuyV1.es")
-  val lpSwapBuyV1ErgoTree = scriptUtil.compile(Map(), lpSwapBuyV1Script)
-  val lpSwapBuyV1Address = getStringFromAddress(getAddressFromErgoTree(lpSwapBuyV1ErgoTree))
-
-  val lpSwapSellV1Script = readContract("lp/proxy/SwapSellV1.es")
-  val lpSwapSellV1ErgoTree = scriptUtil.compile(Map(), lpSwapSellV1Script)
-  val lpSwapSellV1Address = getStringFromAddress(getAddressFromErgoTree(lpSwapSellV1ErgoTree))
-
-  def main(args: Array[String]): Unit = {
+  private[chainutils] def printRequests(): Unit = {
+    require(network == GoldNetwork.Mainnet, "Gold testnet deployment manifest is incomplete")
 
     println(s"Gort dev emission: $gortDevEmissionAddress")
     println(gortDevEmissionScript)
@@ -336,7 +341,7 @@ object DexyGoldSpec extends ContractUtils {
       val initLastPaymentHeightEncoded = Base16.encode(ValueSerializer.serialize(IntConstant(initLastPaymentHeight)))
 
       // todo: revisit before mainnnet deployment
-      val eae = new ErgoAddressEncoder(ErgoAddressEncoder.MainnetNetworkPrefix)
+      val eae = new ErgoAddressEncoder(networkPrefix)
       val devp2pk = "9hUzb5RvSgDqJdtyCN9Ke496Yy63mpcUJKbRq4swzQ5EQKgygKT"
       val lock = ProveDlog(eae.fromString(devp2pk).get.asInstanceOf[P2PKAddress].pubkey.value)
       val lockEncoded = Base16.encode(ValueSerializer.serialize(lock))
@@ -603,7 +608,10 @@ object DexyGoldSpec extends ContractUtils {
          |          "tokenId": "$dexyTokenId",
          |          "amount": 1
          |        }
-         |      ]
+         |      ],
+         |      "registers": {
+         |        "R4": "$intZero"
+         |      }
          |    }
          |  ]
          |""".stripMargin
@@ -611,8 +619,9 @@ object DexyGoldSpec extends ContractUtils {
 
 
     def lpDeploymentRequest(): String = {
+      // Recheck the initial LP amounts before deployment.
       s"""
-         |  [ // todo: recheck values on deployment
+         |  [
          |    {
          |      "address": "$lpAddress",
          |      "value": 1000000000000,

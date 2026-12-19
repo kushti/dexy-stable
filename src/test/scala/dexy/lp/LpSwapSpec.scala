@@ -2,9 +2,9 @@ package dexy.lp
 
 import dexy.Common
 import dexy.chainutils.UseSpec._
-import org.ergoplatform.kiosk.ergo.{DhtData, KioskBox, KioskLong}
+import org.ergoplatform.kiosk.ergo.{DhtData, KioskBox, KioskInt, KioskLong}
 import org.ergoplatform.kiosk.tx.TxUtil
-import org.ergoplatform.appkit.{BlockchainContext, ConstantsBuilder, HttpClientTesting}
+import org.ergoplatform.appkit.{BlockchainContext, ConstantsBuilder, ContextVar, HttpClientTesting}
 import org.ergoplatform.sdk.ErgoToken
 import org.scalatest.{Matchers, PropSpec}
 import org.scalatestplus.scalacheck.ScalaCheckDrivenPropertyChecks
@@ -1042,149 +1042,308 @@ class LpSwapSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyChe
     }
   }
 
-  property("Swap (user sells Ergs to buy Dexy) should work - w. proxy input v1") {
-    import dexy.chainutils.UseSpec._
+  property("Swap (sell Ergs) should support a valid amount above the Long overflow threshold") {
+    ergoClient.execute { implicit ctx: BlockchainContext =>
+      noException shouldBe thrownBy {
+        createLargeSwapTx(sellErg = true, takeExtra = false)
+      }
+    }
+  }
 
+  property("Swap (sell Ergs) should reject one extra token above the Long overflow threshold") {
+    ergoClient.execute { implicit ctx: BlockchainContext =>
+      an[Exception] shouldBe thrownBy {
+        createLargeSwapTx(sellErg = true, takeExtra = true)
+      }
+    }
+  }
+
+  property("Swap (sell Dexy) should support a valid amount above the Long overflow threshold") {
+    ergoClient.execute { implicit ctx: BlockchainContext =>
+      noException shouldBe thrownBy {
+        createLargeSwapTx(sellErg = false, takeExtra = false)
+      }
+    }
+  }
+
+  property("Swap (sell Dexy) should reject one extra nanoErg above the Long overflow threshold") {
+    ergoClient.execute { implicit ctx: BlockchainContext =>
+      an[Exception] shouldBe thrownBy {
+        createLargeSwapTx(sellErg = false, takeExtra = true)
+      }
+    }
+  }
+
+  private def createLargeSwapTx(sellErg: Boolean, takeExtra: Boolean)(implicit ctx: BlockchainContext) = {
+    val lpBalance = 100000000L
+    val reservesXIn = 10000000000000000L
+    val reservesYIn = 500000000000000000L
+    val soldAmount = 9251125413094058L // Long.MaxValue / 997 + 1
+
+    val maxBoughtAmount = if (sellErg) {
+      (BigInt(reservesYIn) * soldAmount * feeNumLp /
+        (BigInt(reservesXIn) * feeDenomLp + BigInt(soldAmount) * feeNumLp)).toLong
+    } else {
+      (BigInt(reservesXIn) * soldAmount * feeNumLp /
+        (BigInt(reservesYIn) * feeDenomLp + BigInt(soldAmount) * feeNumLp)).toLong
+    }
+    val expectedMaxBoughtAmount = if (sellErg) 239899951454194871L else 181126251137334L
+    assert(maxBoughtAmount == expectedMaxBoughtAmount)
+    assert(BigInt(soldAmount) * feeNumLp > BigInt(Long.MaxValue))
+
+    val boughtAmount = maxBoughtAmount + (if (takeExtra) 1L else 0L)
+    val reservesXOut = if (sellErg) reservesXIn + soldAmount else reservesXIn - boughtAmount
+    val reservesYOut = if (sellErg) reservesYIn - boughtAmount else reservesYIn + soldAmount
+    val deltaReservesX = reservesXOut - reservesXIn
+    val deltaReservesY = reservesYOut - reservesYIn
+
+    val inequalityHolds = if (sellErg) {
+      BigInt(reservesYIn) * deltaReservesX * feeNumLp >=
+        -BigInt(deltaReservesY) * (BigInt(reservesXIn) * feeDenomLp + BigInt(deltaReservesX) * feeNumLp)
+    } else {
+      BigInt(reservesXIn) * deltaReservesY * feeNumLp >=
+        -BigInt(deltaReservesX) * (BigInt(reservesYIn) * feeDenomLp + BigInt(deltaReservesY) * feeNumLp)
+    }
+    assert(inequalityHolds != takeExtra)
+
+    val fundingBox = if (sellErg) {
+      ctx
+        .newTxBuilder()
+        .outBoxBuilder
+        .value(fakeNanoErgs + soldAmount)
+        .contract(ctx.compileContract(ConstantsBuilder.empty(), fakeScript))
+        .build()
+        .convertToInputWith(fakeTxId1, fakeIndex)
+    } else {
+      ctx
+        .newTxBuilder()
+        .outBoxBuilder
+        .value(fakeNanoErgs)
+        .tokens(new ErgoToken(dexyUSD, soldAmount))
+        .contract(ctx.compileContract(ConstantsBuilder.empty(), fakeScript))
+        .build()
+        .convertToInputWith(fakeTxId1, fakeIndex)
+    }
+
+    val lpBox = ctx
+      .newTxBuilder()
+      .outBoxBuilder
+      .value(reservesXIn)
+      .tokens(new ErgoToken(lpNFT, 1), new ErgoToken(lpToken, lpBalance), new ErgoToken(dexyUSD, reservesYIn))
+      .contract(ctx.compileContract(ConstantsBuilder.empty(), lpScript))
+      .build()
+      .convertToInputWith(fakeTxId2, fakeIndex)
+
+    val swapBox = ctx
+      .newTxBuilder()
+      .outBoxBuilder
+      .value(minStorageRent)
+      .tokens(new ErgoToken(lpSwapNFT, 1))
+      .contract(ctx.compileContract(ConstantsBuilder.empty(), lpSwapScript))
+      .build()
+      .convertToInputWith(fakeTxId3, fakeIndex)
+
+    val validLpOutBox = KioskBox(
+      lpAddress,
+      reservesXOut,
+      registers = Array(),
+      tokens = Array((lpNFT, 1), (lpToken, lpBalance), (dexyUSD, reservesYOut))
+    )
+
+    val validSwapOutBox = KioskBox(
+      lpSwapAddress,
+      minStorageRent,
+      registers = Array(),
+      tokens = Array((lpSwapNFT, 1))
+    )
+
+    val dummyOutputBox = if (sellErg) {
+      KioskBox(
+        changeAddress,
+        dummyNanoErgs,
+        registers = Array(),
+        tokens = Array((dexyUSD, boughtAmount))
+      )
+    } else {
+      KioskBox(
+        changeAddress,
+        dummyNanoErgs + boughtAmount,
+        registers = Array(),
+        tokens = Array()
+      )
+    }
+
+    TxUtil.createTx(
+      Array(lpBox, swapBox, fundingBox),
+      Array(),
+      Array(validLpOutBox, validSwapOutBox, dummyOutputBox),
+      fee = 1000000L,
+      changeAddress,
+      Array[String](),
+      Array[DhtData](),
+      false
+    )
+  }
+
+  // Composable-positioning swap transaction builder (sell Ergs, buy Dexy; same amounts as the
+  // first positive test). The LP box sits at input and output index lpIndex, the swap action box
+  // stays at the fixed action slot INPUTS(1); remaining slots are filled with dummy boxes.
+  // lpVar / swapLpVar / swapOutVar are the context extension var values attached to the LP and
+  // swap inputs; they may differ from the real positions to exercise failure paths. The genuine
+  // swap successor box is placed at actualSwapOutIndex (OUTPUTS(1) by default, so the swap NFT is
+  // conserved even when swapOutVar points elsewhere).
+  private def shiftedSwapTx(lpIndex: Int,
+                            lpVar: Int,
+                            swapLpVar: Int,
+                            swapOutVar: Int,
+                            lpOutAddress: String = lpAddress,
+                            actualSwapOutIndex: Int = 1)(implicit ctx: BlockchainContext) = {
     val lpBalance = 100000000L
     val reservesXIn = 1000000000000L
     val reservesYIn = 100000000L
 
     val rate = reservesYIn.toDouble / reservesXIn
     val sellX = 10000000L
-    val buyY = (sellX * rate * (feeNumLp) / feeDenomLp).toLong - 1
+    val buyY = (sellX * rate * feeNumLp / feeDenomLp).toLong - 1 // 1 token less to prevent rounding issues
     assert(buyY == 996)
 
     val reservesXOut = reservesXIn + sellX
     val reservesYOut = reservesYIn - buyY
 
-    val deltaReservesX = reservesXOut - reservesXIn
-    val deltaReservesY = reservesYOut - reservesYIn
+    val dummyTxIds = Array(fakeTxId1, fakeTxId4, fakeTxId5, fakeTxId6, fakeTxId7)
 
-    assert(BigInt(reservesYIn) * deltaReservesX * feeNumLp >= -deltaReservesY * (BigInt(reservesXIn) * feeDenomLp + deltaReservesX * feeNumLp))
+    def dummyInput(txId: String) =
+      ctx
+        .newTxBuilder()
+        .outBoxBuilder
+        .value(fakeNanoErgs)
+        .contract(ctx.compileContract(ConstantsBuilder.empty(), fakeScript))
+        .build()
+        .convertToInputWith(txId, fakeIndex)
 
-    ergoClient.execute { implicit ctx: BlockchainContext =>
+    val lpBox =
+      ctx
+        .newTxBuilder()
+        .outBoxBuilder
+        .value(reservesXIn)
+        .tokens(new ErgoToken(lpNFT, 1), new ErgoToken(lpToken, lpBalance), new ErgoToken(dexyUSD, reservesYIn))
+        .contract(ctx.compileContract(ConstantsBuilder.empty(), lpScript))
+        .build()
+        .convertToInputWith(fakeTxId2, fakeIndex)
+        .withContextVars(new ContextVar(0, KioskInt(lpVar).getErgoValue))
 
-      val proxyBox =
-        ctx
-          .newTxBuilder()
-          .outBoxBuilder
-          .value(fakeNanoErgs)
-          .contract(ctx.compileContract(ConstantsBuilder.empty(), lpSwapSellV1Script))
-          .build()
-          .convertToInputWith(fakeTxId1, fakeIndex)
-
-      val fundingBox =
-        ctx
-          .newTxBuilder()
-          .outBoxBuilder
-          .value(fakeNanoErgs)
-          .contract(ctx.compileContract(ConstantsBuilder.empty(), fakeScript))
-          .build()
-          .convertToInputWith(fakeTxId2, fakeIndex)
-
-      val lpBox =
-        ctx
-          .newTxBuilder()
-          .outBoxBuilder
-          .value(reservesXIn)
-          .tokens(new ErgoToken(lpNFT, 1), new ErgoToken(lpToken, lpBalance), new ErgoToken(dexyUSD, reservesYIn))
-          .contract(ctx.compileContract(ConstantsBuilder.empty(), lpScript))
-          .build()
-          .convertToInputWith(fakeTxId3, fakeIndex)
-
-      val swapBox =
-        ctx
-          .newTxBuilder()
-          .outBoxBuilder
-          .value(minStorageRent)
-          .tokens(new ErgoToken(lpSwapNFT, 1))
-          .contract(ctx.compileContract(ConstantsBuilder.empty(), lpSwapScript))
-          .build()
-          .convertToInputWith(fakeTxId4, fakeIndex)
-
-      val validLpOutBox = KioskBox(
-        lpAddress,
-        reservesXOut,
-        registers = Array(),
-        tokens = Array((lpNFT, 1), (lpToken, lpBalance), (dexyUSD, reservesYOut))
-      )
-
-      val validSwapOutBox = KioskBox(
-        lpSwapAddress,
-        minStorageRent,
-        registers = Array(),
-        tokens = Array((lpSwapNFT, 1))
-      )
-
-      val userOutputBox = KioskBox(
-        changeAddress,
-        proxyBox.getValue - buyY * rate.toLong,
-        registers = Array(),
-        tokens = Array((dexyUSD, buyY))
-      )
-
-      // all ok, swap should work
-      noException shouldBe thrownBy {
-        TxUtil.createTx(
-          Array(lpBox, swapBox, proxyBox, fundingBox),
-          Array(),
-          Array(validLpOutBox, validSwapOutBox, userOutputBox),
-          fee = 1000000L,
-          changeAddress,
-          Array[String](),
-          Array[DhtData](),
-          false
+    val swapBox =
+      ctx
+        .newTxBuilder()
+        .outBoxBuilder
+        .value(minStorageRent)
+        .tokens(new ErgoToken(lpSwapNFT, 1))
+        .contract(ctx.compileContract(ConstantsBuilder.empty(), lpSwapScript))
+        .build()
+        .convertToInputWith(fakeTxId3, fakeIndex)
+        .withContextVars(
+          new ContextVar(0, KioskInt(swapLpVar).getErgoValue),
+          new ContextVar(1, KioskInt(swapOutVar).getErgoValue)
         )
-      }
+
+    val inputs = Array.tabulate(Math.max(lpIndex, 1) + 1) { i =>
+      if (i == 1) swapBox else if (i == lpIndex) lpBox else dummyInput(dummyTxIds(i))
     }
 
+    val validLpOutBox = KioskBox(
+      lpOutAddress,
+      reservesXOut,
+      registers = Array(),
+      tokens = Array((lpNFT, 1), (lpToken, lpBalance), (dexyUSD, reservesYOut))
+    )
+
+    val validSwapOutBox = KioskBox(
+      lpSwapAddress,
+      minStorageRent,
+      registers = Array(),
+      tokens = Array((lpSwapNFT, 1))
+    )
+
+    val userOutputBox = KioskBox(
+      changeAddress,
+      dummyNanoErgs,
+      registers = Array(),
+      tokens = Array((dexyUSD, buyY))
+    )
+
+    val dummyOutBox = KioskBox(
+      changeAddress,
+      dummyNanoErgs,
+      registers = Array(),
+      tokens = Array()
+    )
+
+    val outputs = Array.tabulate(Math.max(Math.max(Math.max(lpIndex, swapOutVar), actualSwapOutIndex), 1) + 1) { i =>
+      if (i == lpIndex) validLpOutBox else if (i == actualSwapOutIndex) validSwapOutBox else if (i == 0) userOutputBox else dummyOutBox
+    }
+
+    TxUtil.createTx(
+      inputs,
+      Array(),
+      outputs,
+      fee = 1000000L,
+      changeAddress,
+      Array[String](),
+      Array[DhtData](),
+      false
+    )
   }
 
-  property("Swap (user sells Dexy to buy Ergs) should work - w. proxy") {
+  property("Swap should work with the LP box at a var-selected position (composable layout)") {
+    // LP box at INPUTS(3)/OUTPUTS(3), swap successor at OUTPUTS(1), dummies elsewhere
+    ergoClient.execute { implicit ctx: BlockchainContext =>
+      noException shouldBe thrownBy {
+        shiftedSwapTx(lpIndex = 3, lpVar = 3, swapLpVar = 3, swapOutVar = 1)
+      }
+    }
+  }
+
+  property("Swap should work with the swap successor at a var-selected position") {
+    // LP box at INPUTS(3)/OUTPUTS(3), genuine swap successor at the pointed OUTPUTS(2)
+    ergoClient.execute { implicit ctx: BlockchainContext =>
+      noException shouldBe thrownBy {
+        shiftedSwapTx(lpIndex = 3, lpVar = 3, swapLpVar = 3, swapOutVar = 2, actualSwapOutIndex = 2)
+      }
+    }
+  }
+
+  property("Swap should fail when a fake LP box sits at the var-pointed input (shifted LP hack replay)") {
+    // same exploit shape as LpHackSpec, but with the fake pool box at the var-selected position
+    // (INPUTS(3)/OUTPUTS(3)) and the real LP box further down at INPUTS(4)/OUTPUTS(4)
     val lpBalance = 100000000L
     val reservesXIn = 1000000000000L
     val reservesYIn = 100000000L
 
-    val rate = reservesXIn.toDouble / reservesYIn
-
-    val sellY = 1000L
-    val buyX = (sellY * rate * (feeNumLp) / feeDenomLp).toLong - 100 // - 100 to avoid rounding errors
-    assert(buyX == 9969900)
-
-    val DexFeePerTokenNum   = 1L
-    val DexFeePerTokenDenom = 1000L
-    println("rate: " + rate)
-    val quoteAmount   = buyX * DexFeePerTokenDenom / (DexFeePerTokenDenom - DexFeePerTokenNum)
-    println("qa: " + quoteAmount)
-
-    val reservesXOut = reservesXIn - buyX
-    val reservesYOut = reservesYIn + sellY
-
-    val deltaReservesX = reservesXOut - reservesXIn
-    val deltaReservesY = reservesYOut - reservesYIn
-
-    assert(BigInt(reservesXIn) * deltaReservesY * feeNumLp >= -deltaReservesX * (BigInt(reservesYIn) * feeDenomLp + deltaReservesY * feeNumLp))
-
     ergoClient.execute { implicit ctx: BlockchainContext =>
-      val fundingBox =
+      def dummyInput(txId: String) =
         ctx
           .newTxBuilder()
           .outBoxBuilder
           .value(fakeNanoErgs)
           .contract(ctx.compileContract(ConstantsBuilder.empty(), fakeScript))
           .build()
-          .convertToInputWith(fakeTxId1, fakeIndex)
+          .convertToInputWith(txId, fakeIndex)
 
-      val lpBox =
+      val dummyIn0 = dummyInput(fakeTxId1)
+      val dummyIn2 = dummyInput(fakeTxId5)
+
+      // fake LP box: trivially-true script, no lpNFT at tokens(0)
+      val fakeLpBox =
         ctx
           .newTxBuilder()
           .outBoxBuilder
-          .value(reservesXIn)
-          .tokens(new ErgoToken(lpNFT, 1), new ErgoToken(lpToken, lpBalance), new ErgoToken(dexyUSD, reservesYIn))
-          .contract(ctx.compileContract(ConstantsBuilder.empty(), lpScript))
+          .value(minStorageRent)
+          .tokens(new ErgoToken(dummyTokenId, 1), new ErgoToken(lpToken, lpBalance), new ErgoToken(dexyUSD, reservesYIn))
+          .contract(ctx.compileContract(ConstantsBuilder.empty(), fakeScript))
           .build()
-          .convertToInputWith(fakeTxId2, fakeIndex)
+          .convertToInputWith(fakeTxId7, fakeIndex)
 
+      // swap box points its LP position var at the fake box
       val swapBox =
         ctx
           .newTxBuilder()
@@ -1194,22 +1353,29 @@ class LpSwapSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyChe
           .contract(ctx.compileContract(ConstantsBuilder.empty(), lpSwapScript))
           .build()
           .convertToInputWith(fakeTxId3, fakeIndex)
+          .withContextVars(
+            new ContextVar(0, KioskInt(3).getErgoValue),
+            new ContextVar(1, KioskInt(1).getErgoValue)
+          )
 
-      val proxyBox =
+      // real LP box at INPUTS(4), honestly announcing its position
+      val lpBox =
         ctx
           .newTxBuilder()
           .outBoxBuilder
-          .value(dummyNanoErgs)
-          .tokens(new ErgoToken(dexyUSD, sellY))
-          .contract(ctx.compileContract(ConstantsBuilder.empty(), lpSwapBuyV1Script))
+          .value(reservesXIn)
+          .tokens(new ErgoToken(lpNFT, 1), new ErgoToken(lpToken, lpBalance), new ErgoToken(dexyUSD, reservesYIn))
+          .contract(ctx.compileContract(ConstantsBuilder.empty(), lpScript))
           .build()
           .convertToInputWith(fakeTxId4, fakeIndex)
+          .withContextVars(new ContextVar(0, KioskInt(4).getErgoValue))
 
-      val validLpOutBox = KioskBox(
-        lpAddress,
-        reservesXOut,
+      // the drained reserves go to the attacker
+      val attackerOutBox = KioskBox(
+        changeAddress,
+        reservesXIn - minStorageRent,
         registers = Array(),
-        tokens = Array((lpNFT, 1), (lpToken, lpBalance), (dexyUSD, reservesYOut))
+        tokens = Array()
       )
 
       val validSwapOutBox = KioskBox(
@@ -1219,26 +1385,77 @@ class LpSwapSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyChe
         tokens = Array((lpSwapNFT, 1))
       )
 
-      val userOutputBox = KioskBox(
+      val dummyOutBox = KioskBox(
         changeAddress,
-        dummyNanoErgs + buyX,
+        dummyNanoErgs,
         registers = Array(),
         tokens = Array()
       )
 
-      // all ok, swap should work
-      noException shouldBe thrownBy {
+      // fake "LP" successor at the pointed OUTPUTS(3): zero deltas, so the swap math would pass
+      val fakeLpOutBox = KioskBox(
+        changeAddress,
+        minStorageRent,
+        registers = Array(),
+        tokens = Array((dummyTokenId, 1), (lpToken, lpBalance), (dexyUSD, reservesYIn))
+      )
+
+      // reserve-stripped real LP successor at OUTPUTS(4): script and token ids preserved
+      val strippedLpOutBox = KioskBox(
+        lpAddress,
+        minStorageRent,
+        registers = Array(),
+        tokens = Array((lpNFT, 1), (lpToken, lpBalance), (dexyUSD, reservesYIn))
+      )
+
+      the[Exception] thrownBy {
         TxUtil.createTx(
-          Array(lpBox, swapBox, proxyBox, fundingBox),
+          Array(dummyIn0, swapBox, dummyIn2, fakeLpBox, lpBox),
           Array(),
-          Array(validLpOutBox, validSwapOutBox, userOutputBox),
+          Array(attackerOutBox, validSwapOutBox, dummyOutBox, fakeLpOutBox, strippedLpOutBox),
           fee = 1000000L,
           changeAddress,
           Array[String](),
           Array[DhtData](),
           false
         )
+      } should have message "Script reduced to false"
+    }
+  }
+
+  property("Swap should fail if the var-pointed LP output has the wrong script") {
+    // pointed output carries the LP NFT and tokens but sits at the wrong address:
+    // swap.es's checks pass, main.es's preservedScript rejects it
+    ergoClient.execute { implicit ctx: BlockchainContext =>
+      the[Exception] thrownBy {
+        shiftedSwapTx(lpIndex = 3, lpVar = 3, swapLpVar = 3, swapOutVar = 1, lpOutAddress = changeAddress)
+      } should have message "Script reduced to false"
+    }
+  }
+
+  property("Swap should fail if a position var is out of range") {
+    ergoClient.execute { implicit ctx: BlockchainContext =>
+      an[Exception] shouldBe thrownBy {
+        shiftedSwapTx(lpIndex = 3, lpVar = 10, swapLpVar = 10, swapOutVar = 1)
       }
+    }
+  }
+
+  property("Swap should fail if the swap successor var points at a dummy output") {
+    // the genuine swap successor sits at OUTPUTS(1), but the var points at a dummy at OUTPUTS(4)
+    ergoClient.execute { implicit ctx: BlockchainContext =>
+      the[Exception] thrownBy {
+        shiftedSwapTx(lpIndex = 3, lpVar = 3, swapLpVar = 3, swapOutVar = 4)
+      } should have message "Script reduced to false"
+    }
+  }
+
+  property("Swap should fail if the swap successor var equals the LP index") {
+    // successor and LP output would have to be the same box, which cannot carry both NFTs
+    ergoClient.execute { implicit ctx: BlockchainContext =>
+      the[Exception] thrownBy {
+        shiftedSwapTx(lpIndex = 3, lpVar = 3, swapLpVar = 3, swapOutVar = 3)
+      } should have message "Script reduced to false"
     }
   }
 
