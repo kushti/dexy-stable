@@ -30,7 +30,9 @@ object RecoveryTxBuilder {
    */
   def buildPrepGoldTx(treasury: ErgoBox, updateNFT: String, height: Int): UnsignedErgoLikeTransaction = {
     val treasuryTokens = treasury.additionalTokens.toArray
-    require(treasuryTokens.exists { case (id, _) => id == tokenId(updateNFT) },
+    val updateNftId = tokenId(updateNFT)
+    val updateNftBalance = treasuryTokens.collect { case (id, amt) if id == updateNftId => amt }.sum
+    require(updateNftBalance > 0L,
       s"treasury box ${Base16.encode(treasury.id)} does not contain update NFT $updateNFT " +
         s"(its tokens: ${treasuryTokens.map(t => Base16.encode(t._1.toArray)).mkString(", ")})")
 
@@ -38,10 +40,10 @@ object RecoveryTxBuilder {
       carrierValue,
       treasury.ergoTree, // same P2PK; the node wallet must hold the key
       height,
-      Colls.fromArray(Array((tokenId(updateNFT), updateNftUnits)))
+      Colls.fromArray(Array((updateNftId, updateNftBalance)))
     )
 
-    val remainingTokens = treasuryTokens.filter { case (id, _) => id != tokenId(updateNFT) }
+    val remainingTokens = treasuryTokens.filter { case (id, _) => id != updateNftId }
     val changeOut = new ErgoBoxCandidate(
       treasury.value - feeNanoErgs - carrierValue,
       treasury.ergoTree,

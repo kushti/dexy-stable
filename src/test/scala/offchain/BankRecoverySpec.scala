@@ -120,6 +120,17 @@ class BankRecoverySpec extends PropSpec with Matchers {
     utx.outputCandidates(2).value shouldBe RecoveryTxBuilder.feeNanoErgs
   }
 
+  property("prep-gold preserves actual treasury update NFT balance rather than hardcoding 3") {
+    val treasuryHeight = 1700000
+    val treasury = box(1000000000L, p2pkTree("treasury"),
+      Seq(dexyToken -> 5L, updateNFT -> 1L), "single-nft treasury box", treasuryHeight)
+
+    val utx = RecoveryTxBuilder.buildPrepGoldTx(treasury, updateNFT, treasury.creationHeight)
+    val carrierOut = utx.outputCandidates(0)
+    carrierOut.additionalTokens.toArray.map { case (id, amt) => Base16.encode(id.toArray) -> amt } shouldBe
+      Array(updateNFT -> 1L)
+  }
+
   property("prep-gold fails if the treasury box has no update NFT") {
     val treasury = box(1000000000L, p2pkTree("treasury"), Seq(dexyToken -> 5L), "no-nft treasury box", 1700000)
     an[IllegalArgumentException] shouldBe thrownBy {
