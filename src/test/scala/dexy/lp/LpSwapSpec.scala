@@ -1042,6 +1042,149 @@ class LpSwapSpec extends PropSpec with Matchers with ScalaCheckDrivenPropertyChe
     }
   }
 
+  property("Swap (sell Ergs) should support a valid amount above the Long overflow threshold") {
+    ergoClient.execute { implicit ctx: BlockchainContext =>
+      noException shouldBe thrownBy {
+        createLargeSwapTx(sellErg = true, takeExtra = false)
+      }
+    }
+  }
+
+  property("Swap (sell Ergs) should reject one extra token above the Long overflow threshold") {
+    ergoClient.execute { implicit ctx: BlockchainContext =>
+      an[Exception] shouldBe thrownBy {
+        createLargeSwapTx(sellErg = true, takeExtra = true)
+      }
+    }
+  }
+
+  property("Swap (sell Dexy) should support a valid amount above the Long overflow threshold") {
+    ergoClient.execute { implicit ctx: BlockchainContext =>
+      noException shouldBe thrownBy {
+        createLargeSwapTx(sellErg = false, takeExtra = false)
+      }
+    }
+  }
+
+  property("Swap (sell Dexy) should reject one extra nanoErg above the Long overflow threshold") {
+    ergoClient.execute { implicit ctx: BlockchainContext =>
+      an[Exception] shouldBe thrownBy {
+        createLargeSwapTx(sellErg = false, takeExtra = true)
+      }
+    }
+  }
+
+  private def createLargeSwapTx(sellErg: Boolean, takeExtra: Boolean)(implicit ctx: BlockchainContext) = {
+    val lpBalance = 100000000L
+    val reservesXIn = 10000000000000000L
+    val reservesYIn = 500000000000000000L
+    val soldAmount = 9251125413094058L // Long.MaxValue / 997 + 1
+
+    val maxBoughtAmount = if (sellErg) {
+      (BigInt(reservesYIn) * soldAmount * feeNumLp /
+        (BigInt(reservesXIn) * feeDenomLp + BigInt(soldAmount) * feeNumLp)).toLong
+    } else {
+      (BigInt(reservesXIn) * soldAmount * feeNumLp /
+        (BigInt(reservesYIn) * feeDenomLp + BigInt(soldAmount) * feeNumLp)).toLong
+    }
+    val expectedMaxBoughtAmount = if (sellErg) 239899951454194871L else 181126251137334L
+    assert(maxBoughtAmount == expectedMaxBoughtAmount)
+    assert(BigInt(soldAmount) * feeNumLp > BigInt(Long.MaxValue))
+
+    val boughtAmount = maxBoughtAmount + (if (takeExtra) 1L else 0L)
+    val reservesXOut = if (sellErg) reservesXIn + soldAmount else reservesXIn - boughtAmount
+    val reservesYOut = if (sellErg) reservesYIn - boughtAmount else reservesYIn + soldAmount
+    val deltaReservesX = reservesXOut - reservesXIn
+    val deltaReservesY = reservesYOut - reservesYIn
+
+    val inequalityHolds = if (sellErg) {
+      BigInt(reservesYIn) * deltaReservesX * feeNumLp >=
+        -BigInt(deltaReservesY) * (BigInt(reservesXIn) * feeDenomLp + BigInt(deltaReservesX) * feeNumLp)
+    } else {
+      BigInt(reservesXIn) * deltaReservesY * feeNumLp >=
+        -BigInt(deltaReservesX) * (BigInt(reservesYIn) * feeDenomLp + BigInt(deltaReservesY) * feeNumLp)
+    }
+    assert(inequalityHolds != takeExtra)
+
+    val fundingBox = if (sellErg) {
+      ctx
+        .newTxBuilder()
+        .outBoxBuilder
+        .value(fakeNanoErgs + soldAmount)
+        .contract(ctx.compileContract(ConstantsBuilder.empty(), fakeScript))
+        .build()
+        .convertToInputWith(fakeTxId1, fakeIndex)
+    } else {
+      ctx
+        .newTxBuilder()
+        .outBoxBuilder
+        .value(fakeNanoErgs)
+        .tokens(new ErgoToken(dexyUSD, soldAmount))
+        .contract(ctx.compileContract(ConstantsBuilder.empty(), fakeScript))
+        .build()
+        .convertToInputWith(fakeTxId1, fakeIndex)
+    }
+
+    val lpBox = ctx
+      .newTxBuilder()
+      .outBoxBuilder
+      .value(reservesXIn)
+      .tokens(new ErgoToken(lpNFT, 1), new ErgoToken(lpToken, lpBalance), new ErgoToken(dexyUSD, reservesYIn))
+      .contract(ctx.compileContract(ConstantsBuilder.empty(), lpScript))
+      .build()
+      .convertToInputWith(fakeTxId2, fakeIndex)
+
+    val swapBox = ctx
+      .newTxBuilder()
+      .outBoxBuilder
+      .value(minStorageRent)
+      .tokens(new ErgoToken(lpSwapNFT, 1))
+      .contract(ctx.compileContract(ConstantsBuilder.empty(), lpSwapScript))
+      .build()
+      .convertToInputWith(fakeTxId3, fakeIndex)
+
+    val validLpOutBox = KioskBox(
+      lpAddress,
+      reservesXOut,
+      registers = Array(),
+      tokens = Array((lpNFT, 1), (lpToken, lpBalance), (dexyUSD, reservesYOut))
+    )
+
+    val validSwapOutBox = KioskBox(
+      lpSwapAddress,
+      minStorageRent,
+      registers = Array(),
+      tokens = Array((lpSwapNFT, 1))
+    )
+
+    val dummyOutputBox = if (sellErg) {
+      KioskBox(
+        changeAddress,
+        dummyNanoErgs,
+        registers = Array(),
+        tokens = Array((dexyUSD, boughtAmount))
+      )
+    } else {
+      KioskBox(
+        changeAddress,
+        dummyNanoErgs + boughtAmount,
+        registers = Array(),
+        tokens = Array()
+      )
+    }
+
+    TxUtil.createTx(
+      Array(lpBox, swapBox, fundingBox),
+      Array(),
+      Array(validLpOutBox, validSwapOutBox, dummyOutputBox),
+      fee = 1000000L,
+      changeAddress,
+      Array[String](),
+      Array[DhtData](),
+      false
+    )
+  }
+
   // Composable-positioning swap transaction builder (sell Ergs, buy Dexy; same amounts as the
   // first positive test). The LP box sits at input and output index lpIndex, the swap action box
   // stays at the fixed action slot INPUTS(1); remaining slots are filled with dummy boxes.

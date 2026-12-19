@@ -152,7 +152,7 @@
                           validExtractAmount
 
       val validReleaseHeight = successor.R4[Int].get == lastExtract
-      
+
       val validRelease  = deltaDexy < 0                          &&
                           validTracking101Box                    &&
                           HEIGHT - tracker101Height > T_release  &&
